@@ -2,8 +2,8 @@
 
 Веб-интерфейс (LuCI JS) для удобного управления списком устройств, трафик которых должен идти в обход **Zapret 2** (`nfqws2`) на OpenWrt 25+ (включая сборки RouteRich).
 
-![Uploading Opera Снимок_2027-01-01_170353_192.168.1.1.png…]()
 
+<img width="4029" height="2045" alt="Opera Снимок_2027-01-01_170353_192 168 1 1" src="https://github.com/user-attachments/assets/70c31d89-b3f4-433b-9899-fc3f4adf895a" />
 
 
 ## Возможности
