@@ -1,26 +1,37 @@
 #!/bin/sh
 
-echo "1. Создание конфига исключений..."
+echo "1. Проверка установленного Zapret 2..."
+CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
+[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+mkdir -p "$CUSTOM_DIR"
+
+echo "2. Создание конфига исключений..."
 if [ ! -f /etc/config/zapret_exclusions ]; then
     cat << 'EOF' > /etc/config/zapret_exclusions
 config exclusions 'config'
 EOF
 fi
 
-echo "2. Создание скрипта генерации правил..."
+echo "3. Создание скрипта генерации правил..."
 cat << 'EOF' > /usr/bin/update-zapret2-exclusions.sh
 #!/bin/sh
 
-CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
+[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
 mkdir -p "$CUSTOM_DIR"
 
 TARGET_SCRIPT="$CUSTOM_DIR/50-exclusions.sh"
 IPS=$(uci -q get zapret_exclusions.config.ip)
 
-if nft list table inet zapret2 >/dev/null 2>&1; then
-    HANDLES=$(nft -a list chain inet zapret2 postrouting_hook 2>/dev/null | grep "0x40000000" | awk '{print $NF}')
+# Определяем имя таблицы nftables (zapret2 или zapret)
+NFT_TABLE=""
+nft list table inet zapret2 >/dev/null 2>&1 && NFT_TABLE="zapret2"
+[ -z "$NFT_TABLE" ] && nft list table inet zapret >/dev/null 2>&1 && NFT_TABLE="zapret"
+
+if [ -n "$NFT_TABLE" ]; then
+    HANDLES=$(nft -a list chain inet "$NFT_TABLE" postrouting_hook 2>/dev/null | grep "0x40000000" | awk '{print $NF}')
     for h in $HANDLES; do
-        nft delete rule inet zapret2 postrouting_hook handle $h 2>/dev/null
+        nft delete rule inet "$NFT_TABLE" postrouting_hook handle $h 2>/dev/null
     done
 fi
 
@@ -31,12 +42,16 @@ if [ -n "$IPS" ]; then
 # Custom nfqws2 script
 EXCEPT_SRC='{ ${FORMATTED_IPS} }'
 
-if nft list table inet zapret2 >/dev/null 2>&1; then
-    HANDLES=\$(nft -a list chain inet zapret2 postrouting_hook 2>/dev/null | grep "0x40000000" | awk '{print \$NF}')
+NFT_TABLE=""
+nft list table inet zapret2 >/dev/null 2>&1 && NFT_TABLE="zapret2"
+[ -z "\$NFT_TABLE" ] && nft list table inet zapret >/dev/null 2>&1 && NFT_TABLE="zapret"
+
+if [ -n "\$NFT_TABLE" ]; then
+    HANDLES=\$(nft -a list chain inet "\$NFT_TABLE" postrouting_hook 2>/dev/null | grep "0x40000000" | awk '{print \$NF}')
     for h in \$HANDLES; do
-        nft delete rule inet zapret2 postrouting_hook handle \$h 2>/dev/null
+        nft delete rule inet "\$NFT_TABLE" postrouting_hook handle \$h 2>/dev/null
     done
-    nft insert rule inet zapret2 postrouting_hook ip saddr \$EXCEPT_SRC meta mark set meta mark \| 0x40000000 2>/dev/null
+    nft insert rule inet "\$NFT_TABLE" postrouting_hook ip saddr \$EXCEPT_SRC meta mark set meta mark \| 0x40000000 2>/dev/null
 fi
 SCRIPT_EOF
     chmod +x "$TARGET_SCRIPT"
@@ -44,13 +59,18 @@ else
     rm -f "$TARGET_SCRIPT"
 fi
 
-/etc/init.d/zapret2 restart
+if [ -x /etc/init.d/zapret2 ]; then
+    /etc/init.d/zapret2 restart
+elif [ -x /etc/init.d/zapret ]; then
+    /etc/init.d/zapret restart
+fi
+
 sleep 2
 [ -x "$TARGET_SCRIPT" ] && "$TARGET_SCRIPT"
 EOF
 chmod +x /usr/bin/update-zapret2-exclusions.sh
 
-echo "3. Создание системной службы и триггеров..."
+echo "4. Создание системной службы и триггеров..."
 cat << 'EOF' > /etc/init.d/zapret2_exclusions
 #!/bin/sh /etc/rc.common
 
@@ -80,7 +100,7 @@ cat << 'EOF' > /usr/share/ucitrack/luci-app-zapret2-exclusions.json
 }
 EOF
 
-echo "4. Создание веб-интерфейса LuCI..."
+echo "5. Создание веб-интерфейса LuCI..."
 cat << 'EOF' > /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json
 {
 	"admin/services/zapret_exclusions": {
@@ -163,13 +183,27 @@ return view.extend({
 });
 EOF
 
-echo "5. Настройка фаервола и запуск..."
+echo "6. Настройка фаервола и сохранение при sysupgrade..."
+TARGET_SCRIPT_PATH="$CUSTOM_DIR/50-exclusions.sh"
 uci -q delete firewall.zapret2_exclusions
 uci set firewall.zapret2_exclusions=include
 uci set firewall.zapret2_exclusions.type='script'
-uci set firewall.zapret2_exclusions.path='/opt/zapret2/init.d/openwrt/custom.d/50-exclusions.sh'
+uci set firewall.zapret2_exclusions.path="$TARGET_SCRIPT_PATH"
 uci set firewall.zapret2_exclusions.fw4_compatible='1'
 uci commit firewall
+
+for item in \
+    /etc/config/zapret_exclusions \
+    /etc/init.d/zapret2_exclusions \
+    /usr/bin/update-zapret2-exclusions.sh \
+    /usr/share/ucitrack/luci-app-zapret2-exclusions.json \
+    /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json \
+    /usr/share/rpcd/acl.d/luci-app-zapret2-exclusions.json \
+    /www/luci-static/resources/view/zapret2_exclusions/ \
+    "$TARGET_SCRIPT_PATH"
+do
+    grep -qF "$item" /etc/sysupgrade.conf 2>/dev/null || echo "$item" >> /etc/sysupgrade.conf
+done
 
 /etc/init.d/zapret2_exclusions enable
 /etc/init.d/zapret2_exclusions start
