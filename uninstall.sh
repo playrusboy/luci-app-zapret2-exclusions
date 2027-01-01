@@ -7,12 +7,20 @@ echo "1. Остановка службы..."
 echo "2. Удаление собственной таблицы nftables..."
 nft list table inet zapret2_exclusions >/dev/null 2>&1 && nft delete table inet zapret2_exclusions 2>/dev/null
 
-echo "3. Удаление хука фаервола..."
-uci -q delete firewall.zapret2_exclusions
-uci commit firewall
+echo "3. Очистка возможного хука fw4..."
+if uci -q get firewall.zapret2_exclusions >/dev/null 2>&1; then
+    uci delete firewall.zapret2_exclusions
+    uci commit firewall
+fi
 
 echo "4. Поиск и безопасное удаление файлов модуля..."
-for base in /opt/zapret2 /opt/zapret; do
+ZAPRET_BASE=""
+if [ -f "/etc/init.d/zapret2" ]; then
+    ZAPRET_BASE=$(grep -E '^[[:space:]]*ZAPRET_BASE=' /etc/init.d/zapret2 | head -n 1 | cut -d'=' -f2 | tr -d '"'\'' ')
+fi
+
+for base in "$ZAPRET_BASE" /opt/zapret2 /opt/zapret; do
+    [ -z "$base" ] && continue
     for sub in init.d/openwrt/custom.d custom.d; do
         HOOK="$base/$sub/50-exclusions.sh"
         if [ -f "$HOOK" ] && grep -q "luci-app-zapret2-exclusions" "$HOOK" 2>/dev/null; then
