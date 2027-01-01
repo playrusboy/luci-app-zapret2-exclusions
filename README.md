@@ -14,7 +14,8 @@
 - Установленный и настроенный **Zapret 2** или **Zapret**.
 
 
-<img width="3345" height="1508" alt="Opera Снимок_2027-01-01_185342_192 168 1 1" src="https://github.com/user-attachments/assets/5db1a18f-5130-45f4-bfc1-2d4a0bac7c74" />
+<img width="3422" height="1956" alt="Opera Снимок_2027-01-02_005719_192 168 1 1" src="https://github.com/user-attachments/assets/0b919e20-5cf2-4139-beda-1baa7d100398" />
+
 
 
 ## Установка
