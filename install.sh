@@ -1,75 +1,103 @@
 #!/bin/sh
 
-echo "1. Проверка Zapret 2..."
-CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
-[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
-mkdir -p "$CUSTOM_DIR"
+detect_zapret2_custom_dir() {
+    # 1. Приоритет: штатный каталог Zapret 2
+    if [ -d "/opt/zapret2/init.d/openwrt/custom.d" ] || [ -d "/opt/zapret2/init.d/openwrt" ]; then
+        echo "/opt/zapret2/init.d/openwrt/custom.d"
+        return
+    fi
+    # 2. Читаем ZAPRET_BASE из /etc/init.d/zapret2
+    if [ -f "/etc/init.d/zapret2" ]; then
+        BASE_DIR=$(grep -E '^[[:space:]]*ZAPRET_BASE=' /etc/init.d/zapret2 | head -n 1 | cut -d'=' -f2 | tr -d '"'\'' ')
+        if [ -n "$BASE_DIR" ] && [ -d "$BASE_DIR" ]; then
+            echo "$BASE_DIR/init.d/openwrt/custom.d"
+            return
+        fi
+    fi
+    # 3. Запасной вариант (только если установлен первый zapret)
+    if [ -d "/opt/zapret/init.d/openwrt/custom.d" ]; then
+        echo "/opt/zapret/init.d/openwrt/custom.d"
+        return
+    fi
+    echo "/opt/zapret2/init.d/openwrt/custom.d"
+}
 
-echo "2. Создание конфига..."
+echo "1. Проверка каталога Zapret 2..."
+CUSTOM_DIR=$(detect_zapret2_custom_dir)
+mkdir -p "$CUSTOM_DIR"
+echo "   Используется каталог хуков: $CUSTOM_DIR"
+
+echo "2. Проверка конфигурации..."
 [ ! -f /etc/config/zapret_exclusions ] && printf "config exclusions 'config'\n" > /etc/config/zapret_exclusions
 
-echo "3. Создание генератора правил..."
+echo "3. Создание изолированного генератора правил (v2.0)..."
 cat << 'EOF' > /usr/bin/update-zapret2-exclusions.sh
 #!/bin/sh
-CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
-[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+
+if [ -d "/opt/zapret2/init.d/openwrt/custom.d" ] || [ -d "/opt/zapret2/init.d/openwrt" ]; then
+    CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+elif [ -f "/etc/init.d/zapret2" ]; then
+    BASE_DIR=$(grep -E '^[[:space:]]*ZAPRET_BASE=' /etc/init.d/zapret2 | head -n 1 | cut -d'=' -f2 | tr -d '"'\'' ')
+    CUSTOM_DIR="${BASE_DIR:-/opt/zapret2}/init.d/openwrt/custom.d"
+elif [ -d "/opt/zapret/init.d/openwrt/custom.d" ]; then
+    CUSTOM_DIR="/opt/zapret/init.d/openwrt/custom.d"
+else
+    CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+fi
+
 mkdir -p "$CUSTOM_DIR"
 TARGET_SCRIPT="$CUSTOM_DIR/50-exclusions.sh"
 
+# Безопасное чтение DESYNC_MARK из /opt/zapret2/config
 DESYNC_MARK=""
 for cfg in /opt/zapret2/config /opt/zapret/config; do
     if [ -f "$cfg" ]; then
         MARK_VAL=$(grep -E '^[[:space:]]*DESYNC_MARK=' "$cfg" | tail -n 1 | cut -d'=' -f2 | tr -d '"'\'' ')
-        [ -n "$MARK_VAL" ] && DESYNC_MARK="$MARK_VAL" && break
+        case "$MARK_VAL" in 0x*) DESYNC_MARK="$MARK_VAL"; break ;; esac
     fi
 done
 [ -z "$DESYNC_MARK" ] && DESYNC_MARK="0x40000000"
 
+# Сбор и валидация MAC, IPv4 и IPv6
 ALL_MACS=$(printf "%s %s" "$(uci -q get zapret_exclusions.config.mac)" "$(uci -q get zapret_exclusions.config.device_mac)" | tr 'A-F' 'a-f' | awk '{for(i=1;i<=NF;i++) if ($i ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) print $i}' | sort -u)
-ALL_IPS=$(printf "%s %s" "$(uci -q get zapret_exclusions.config.ip)" "$(uci -q get zapret_exclusions.config.device_ip)" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) print $i}' | sort -u)
+RAW_IPS=$(printf "%s %s" "$(uci -q get zapret_exclusions.config.ip)" "$(uci -q get zapret_exclusions.config.device_ip)")
+ALL_IPV4=$(echo "$RAW_IPS" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) print $i}' | sort -u)
+ALL_IPV6=$(echo "$RAW_IPS" | tr 'A-F' 'a-f' | awk '{for(i=1;i<=NF;i++) if ($i ~ /^[0-9a-f:]+:[0-9a-f:]+(\/[0-9]+)?$/) print $i}' | sort -u)
 
-nft delete table inet zapret2_exclusions 2>/dev/null
-NFT_TABLE=""
-nft list table inet zapret2 >/dev/null 2>&1 && NFT_TABLE="zapret2"
-[ -z "$NFT_TABLE" ] && nft list table inet zapret >/dev/null 2>&1 && NFT_TABLE="zapret"
-if [ -n "$NFT_TABLE" ]; then
-    for h in $(nft -a list chain inet "$NFT_TABLE" postrouting_hook 2>/dev/null | grep "$DESYNC_MARK" | awk '{print $NF}'); do
-        nft delete rule inet "$NFT_TABLE" postrouting_hook handle $h 2>/dev/null
-    done
-fi
-
-if [ -n "$ALL_MACS" ] || [ -n "$ALL_IPS" ]; then
+if [ -n "$ALL_MACS" ] || [ -n "$ALL_IPV4" ] || [ -n "$ALL_IPV6" ]; then
     FORMATTED_MACS=$(echo "$ALL_MACS" | awk 'NF{printf "%s%s", (c++>0?", ":""), $0}')
-    FORMATTED_IPS=$(echo "$ALL_IPS" | awk 'NF{printf "%s%s", (c++>0?", ":""), $0}')
+    FORMATTED_IPV4=$(echo "$ALL_IPV4" | awk 'NF{printf "%s%s", (c++>0?", ":""), $0}')
+    FORMATTED_IPV6=$(echo "$ALL_IPV6" | awk 'NF{printf "%s%s", (c++>0?", ":""), $0}')
+
     cat << SCRIPT_EOF > "$TARGET_SCRIPT"
 #!/bin/sh
+# Zapret 2 Exclusions Hook (isolated table, no core restart)
 DESYNC_MARK="$DESYNC_MARK"
 EXCEPT_MAC='${FORMATTED_MACS}'
-EXCEPT_IP='${FORMATTED_IPS}'
-nft delete table inet zapret2_exclusions 2>/dev/null
-if [ -n "\$EXCEPT_MAC" ] || [ -n "\$EXCEPT_IP" ]; then
-    {
-        echo "table inet zapret2_exclusions {"
-        echo "    chain prerouting {"
-        echo "        type filter hook prerouting priority -450; policy accept;"
-        [ -n "\$EXCEPT_MAC" ] && echo "        ether saddr { \$EXCEPT_MAC } meta mark set meta mark | \$DESYNC_MARK"
-        [ -n "\$EXCEPT_IP" ] && echo "        ip saddr { \$EXCEPT_IP } meta mark set meta mark | \$DESYNC_MARK"
-        echo "    }"
-        echo "}"
-    } | nft -f - 2>/dev/null
-fi
+EXCEPT_IPV4='${FORMATTED_IPV4}'
+EXCEPT_IPV6='${FORMATTED_IPV6}'
+
+{
+    echo "table inet zapret2_exclusions"
+    echo "delete table inet zapret2_exclusions"
+    echo "table inet zapret2_exclusions {"
+    echo "    chain prerouting {"
+    echo "        type filter hook prerouting priority -450; policy accept;"
+    [ -n "\$EXCEPT_MAC" ] && echo "        ether saddr { \$EXCEPT_MAC } counter meta mark set meta mark | \$DESYNC_MARK"
+    [ -n "\$EXCEPT_IPV4" ] && echo "        ip saddr { \$EXCEPT_IPV4 } counter meta mark set meta mark | \$DESYNC_MARK"
+    [ -n "\$EXCEPT_IPV6" ] && echo "        ip6 saddr { \$EXCEPT_IPV6 } counter meta mark set meta mark | \$DESYNC_MARK"
+    echo "    }"
+    echo "}"
+} | nft -f - 2>/dev/null
 SCRIPT_EOF
     chmod +x "$TARGET_SCRIPT"
+    "$TARGET_SCRIPT"
 else
     rm -f "$TARGET_SCRIPT"
+    nft delete table inet zapret2_exclusions 2>/dev/null
 fi
-
-if [ -x /etc/init.d/zapret2 ]; then /etc/init.d/zapret2 restart; elif [ -x /etc/init.d/zapret ]; then /etc/init.d/zapret restart; fi
-sleep 2
-[ -x "$TARGET_SCRIPT" ] && "$TARGET_SCRIPT"
 EOF
 chmod +x /usr/bin/update-zapret2-exclusions.sh
-
 echo "4. Создание службы и прав LuCI..."
 cat << 'EOF' > /etc/init.d/zapret2_exclusions
 #!/bin/sh /etc/rc.common
@@ -85,7 +113,8 @@ mkdir -p /usr/share/ucitrack /usr/share/luci/menu.d /usr/share/rpcd/acl.d /www/l
 echo '{"config":"zapret_exclusions","init":"zapret2_exclusions"}' > /usr/share/ucitrack/luci-app-zapret2-exclusions.json
 echo '{"admin/services/zapret_exclusions":{"title":"Исключения Zapret 2","order":90,"action":{"type":"view","path":"zapret2_exclusions/exclusions"},"depends":{"acl":["luci-app-zapret2-exclusions"],"uci":{"zapret_exclusions":true}}}}' > /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json
 echo '{"luci-app-zapret2-exclusions":{"description":"Access to Zapret 2 device exclusions","read":{"uci":["zapret_exclusions","dhcp"],"file":{"/tmp/dhcp.leases":["read"],"/usr/bin/update-zapret2-exclusions.sh":["exec"]}},"write":{"uci":["zapret_exclusions"],"file":{"/usr/bin/update-zapret2-exclusions.sh":["exec"]}}}}' > /usr/share/rpcd/acl.d/luci-app-zapret2-exclusions.json
-echo "5. Создание веб-интерфейса..."
+
+echo "5. Создание веб-интерфейса LuCI..."
 cat << 'EOF' > /www/luci-static/resources/view/zapret2_exclusions/exclusions.js
 'use strict';
 'require view';
@@ -177,9 +206,9 @@ return view.extend({
 		oMac.datatype = 'macaddr';
 		oMac.placeholder = 'AA:BB:CC:DD:EE:FF';
 
-		var oIp = s.option(form.DynamicList, 'ip', _('Список IP-адресов'));
-		oIp.datatype = 'ip4addr';
-		oIp.placeholder = '192.168.1.50';
+		var oIp = s.option(form.DynamicList, 'ip', _('Список IPv4 / IPv6 адресов или подсетей'));
+		oIp.datatype = 'ipaddr';
+		oIp.placeholder = '192.168.1.50 или 2001:db8::/64';
 
 		return m.render().then(function(mapEl) {
 			var style = E('style', {}, [
@@ -200,8 +229,6 @@ return view.extend({
 EOF
 
 echo "6. Настройка фаервола и sysupgrade..."
-CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
-[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
 TARGET_SCRIPT_PATH="$CUSTOM_DIR/50-exclusions.sh"
 uci -q delete firewall.zapret2_exclusions
 uci set firewall.zapret2_exclusions=include
