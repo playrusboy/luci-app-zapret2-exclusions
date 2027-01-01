@@ -45,7 +45,13 @@ else
     printf "config exclusions 'config'\n" > /etc/config/zapret_exclusions
 fi
 
-echo "3. Создание генератора правил (v2.1)..."
+# Удаляем устаревший дублирующий include из fw4, если оставался от прошлых версий
+if uci -q get firewall.zapret2_exclusions >/dev/null 2>&1; then
+    uci delete firewall.zapret2_exclusions
+    uci commit firewall
+fi
+
+echo "3. Создание генератора правил (v2.2)..."
 cat << 'EOF' > /usr/bin/update-zapret2-exclusions.sh
 #!/bin/sh
 
@@ -81,7 +87,7 @@ for cfg in "$ZAPRET_BASE/config" /opt/zapret2/config /opt/zapret/config; do
 done
 [ -z "$DESYNC_MARK" ] && DESYNC_MARK="0x40000000"
 
-# Валидация MAC, IPv4 и IPv6
+# Строгая валидация MAC, IPv4 и IPv6
 ALL_MACS=$(printf "%s %s" "$(uci -q get zapret_exclusions.config.mac)" "$(uci -q get zapret_exclusions.config.device_mac)" | tr 'A-F' 'a-f' | awk '{
     for(i=1;i<=NF;i++) if ($i ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) print $i
 }' | sort -u)
@@ -123,7 +129,10 @@ zapret_custom_firewall_nft() {
     local EXCEPT_IPV6='${FORMATTED_IPV6}'
     local TMP_NFT="/tmp/zapret2_exclusions.nft"
 
+    # Атомарная пересборка таблицы в единой транзакции nftables
     {
+        echo "table inet zapret2_exclusions"
+        echo "delete table inet zapret2_exclusions"
         echo "table inet zapret2_exclusions {"
         echo "    chain prerouting {"
         echo "        type filter hook prerouting priority -450; policy accept;"
@@ -135,9 +144,8 @@ zapret_custom_firewall_nft() {
     } > "\$TMP_NFT"
 
     if nft -c -f "\$TMP_NFT" >/dev/null 2>&1; then
-        zapret_custom_firewall_nft_flush
         if nft -f "\$TMP_NFT" >/dev/null 2>&1; then
-            logger -t zapret2-exclusions "Rules applied successfully (mark=\$DESYNC_MARK)"
+            logger -t zapret2-exclusions "Rules applied atomically (mark=\$DESYNC_MARK)"
         else
             logger -t zapret2-exclusions "Error: failed to apply nft ruleset"
         fi
@@ -147,7 +155,7 @@ zapret_custom_firewall_nft() {
     rm -f "\$TMP_NFT"
 }
 
-# Поддержка прямого вызова из fw4 / procd (если скрипт не подключен через source из zapret2)
+# Прямой вызов из procd / update-zapret2-exclusions.sh
 case "\$(basename "\$0")" in
     50-exclusions.sh)
         zapret_custom_firewall_nft
@@ -293,15 +301,8 @@ return view.extend({
 });
 EOF
 
-echo "6. Настройка фаервола и sysupgrade..."
+echo "6. Настройка автозапуска и sysupgrade..."
 TARGET_SCRIPT_PATH="$CUSTOM_DIR/50-exclusions.sh"
-uci -q delete firewall.zapret2_exclusions
-uci set firewall.zapret2_exclusions=include
-uci set firewall.zapret2_exclusions.type='script'
-uci set firewall.zapret2_exclusions.path="$TARGET_SCRIPT_PATH"
-uci set firewall.zapret2_exclusions.fw4_compatible='1'
-uci commit firewall
-
 for item in /etc/config/zapret_exclusions /etc/init.d/zapret2_exclusions /usr/bin/update-zapret2-exclusions.sh /usr/share/ucitrack/luci-app-zapret2-exclusions.json /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json /usr/share/rpcd/acl.d/luci-app-zapret2-exclusions.json /www/luci-static/resources/view/zapret2_exclusions/ "$TARGET_SCRIPT_PATH"; do
     grep -qF "$item" /etc/sysupgrade.conf 2>/dev/null || echo "$item" >> /etc/sysupgrade.conf
 done
