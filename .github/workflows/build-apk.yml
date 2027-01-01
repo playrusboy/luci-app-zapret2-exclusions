@@ -28,7 +28,6 @@ jobs:
                    pkg/files/www/luci-static/resources/view/warp_relay \
                    pkg/scripts
 
-          # Извлекаем файлы из install.sh с помощью Python (без ошибок кавычек)
           python3 -c '
           import re, os
           with open("install.sh", "r", encoding="utf-8") as f:
@@ -41,14 +40,11 @@ jobs:
                   out.write(content + "\n")
           '
 
-          # Выставляем права на исполняемые скрипты
           find pkg/files/etc/init.d pkg/files/etc/hotplug.d pkg/files/usr/bin -type f -exec chmod +x {} + 2>/dev/null || true
 
-          # Определяем имя репозитория как имя пакета
           PKG_NAME="${{ github.event.repository.name }}"
           echo "PKG_NAME=$PKG_NAME" >> $GITHUB_ENV
 
-          # Скрипт после установки
           cat << 'EOF' > pkg/scripts/post-install
           #!/bin/sh
           if [ -x /etc/init.d/zapret2_exclusions ]; then
@@ -72,7 +68,6 @@ jobs:
           sed -i 's/^          //' pkg/scripts/post-install
           chmod +x pkg/scripts/post-install
 
-          # Скрипт перед удалением
           cat << 'EOF' > pkg/scripts/pre-deinstall
           #!/bin/sh
           if [ -x /etc/init.d/zapret2_exclusions ]; then
@@ -80,13 +75,18 @@ jobs:
               /etc/init.d/zapret2_exclusions disable 2>/dev/null
               uci -q delete firewall.zapret2_exclusions
               uci commit firewall
+              CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
+              [ -n "$CUSTOM_DIR" ] && rm -f "$CUSTOM_DIR/50-exclusions.sh"
+              /etc/init.d/zapret2 restart 2>/dev/null || /etc/init.d/zapret restart 2>/dev/null
           fi
+          rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
+          /etc/init.d/rpcd restart 2>/dev/null
+          /etc/init.d/uhttpd restart 2>/dev/null
           exit 0
           EOF
           sed -i 's/^          //' pkg/scripts/pre-deinstall
           chmod +x pkg/scripts/pre-deinstall
 
-          # Удаляем пустые папки
           find pkg/files -type d -empty -delete
 
       - name: Build APK via Alpine container
