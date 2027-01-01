@@ -12,7 +12,7 @@
 Выполните в SSH-терминале роутера:
 
 ```sh
-uclient-fetch -O - "https://githubusercontent.com" | sh
+uclient-fetch -O - "[https://githubusercontent.com](https://raw.githubusercontent.com/playrusboy/luci-app-zapret2-exclusions/refs/heads/main/install.sh)" | sh
 ```
 После установки обновите страницу веб-интерфейса роутера (`Ctrl + F5`). Настройки появятся в разделе **Службы → Исключения Zapret 2**.
 
