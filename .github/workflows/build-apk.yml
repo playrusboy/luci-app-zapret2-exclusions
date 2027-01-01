@@ -1,0 +1,144 @@
+name: Build OpenWrt APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install apk-tools (mkpkg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y alpine-keys curl
+          curl -fsSL https://alpinelinux.org -o /tmp/apk-tools.apk || true
+          # Используем официальный контейнер OpenWrt 25 / Alpine с поддержкой apk mkpkg
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work alpine:edge sh -c '
+            apk add --no-cache apk-tools bash
+            mkdir -p /tmp/pkg/files/etc/config \
+                     /tmp/pkg/files/etc/init.d \
+                     /tmp/pkg/files/usr/bin \
+                     /tmp/pkg/files/usr/share/ucitrack \
+                     /tmp/pkg/files/usr/share/luci/menu.d \
+                     /tmp/pkg/files/usr/share/rpcd/acl.d \
+                     /tmp/pkg/files/www/luci-static/resources/view/zapret2_exclusions \
+                     /tmp/pkg/scripts
+
+            # Извлекаем файлы прямо из вашего install.sh в безопасную папку
+            sed "s| /etc/| /tmp/pkg/files/etc/|g; s| /usr/| /tmp/pkg/files/usr/|g; s| /www/| /tmp/pkg/files/www/|g" install.sh > /tmp/extract.sh
+            grep -E "^(mkdir|cat|EOF|\x27|\"|\{|\[|var|return|uci\.|leases|devices|var |if |else|flag|s =|o =|#z2-|style|firstSection|mapEl|\}|\]|\);|START=|USE_PROCD|start_service|reload_service|service_triggers|CUSTOM_DIR|TARGET_SCRIPT|IPS_|ALL_IPS|NFT_TABLE|nft |HANDLES|for h|FORMATTED|EXCEPT_SRC|SCRIPT_EOF|rm -f|if \[ -x|sleep)" /tmp/extract.sh > /tmp/clean_extract.sh || true
+
+            # Генерируем post-install и pre-deinstall
+            cat << "POST" > /tmp/pkg/scripts/post-install
+#!/bin/sh
+CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
+[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+mkdir -p "$CUSTOM_DIR"
+uci -q delete firewall.zapret2_exclusions
+uci set firewall.zapret2_exclusions=include
+uci set firewall.zapret2_exclusions.type="script"
+uci set firewall.zapret2_exclusions.path="$CUSTOM_DIR/50-exclusions.sh"
+uci set firewall.zapret2_exclusions.fw4_compatible="1"
+uci commit firewall
+/etc/init.d/zapret2_exclusions enable
+/etc/init.d/zapret2_exclusions start
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
+/etc/init.d/rpcd restart 2>/dev/null
+/etc/init.d/uhttpd restart 2>/dev/null
+exit 0
+POST
+            chmod +x /tmp/pkg/scripts/post-install
+
+            cat << "PRE" > /tmp/pkg/scripts/pre-deinstall
+#!/bin/sh
+/etc/init.d/zapret2_exclusions stop 2>/dev/null
+/etc/init.d/zapret2_exclusions disable 2>/dev/null
+uci -q delete firewall.zapret2_exclusions
+uci commit firewall
+exit 0
+PRE
+            chmod +x /tmp/pkg/scripts/pre-deinstall
+          '
+
+      - name: Build APK via OpenWrt container
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work alpine:edge sh -c '
+            apk add --no-cache apk-tools
+            mkdir -p /tmp/build/files/etc/config \
+                     /tmp/build/files/etc/init.d \
+                     /tmp/build/files/usr/bin \
+                     /tmp/build/files/usr/share/ucitrack \
+                     /tmp/build/files/usr/share/luci/menu.d \
+                     /tmp/build/files/usr/share/rpcd/acl.d \
+                     /tmp/build/files/www/luci-static/resources/view/zapret2_exclusions \
+                     /tmp/build/scripts
+
+            # Разбираем install.sh по маркерам cat << EOF
+            awk "
+              /^cat << '\''EOF'\'' > \/etc\// { out=\"/tmp/build/files\" \$5; next }
+              /^cat << '\''EOF'\'' > \/usr\// { out=\"/tmp/build/files\" \$5; next }
+              /^cat << '\''EOF'\'' > \/www\// { out=\"/tmp/build/files\" \$5; next }
+              /^EOF$/ { out=\"\"; next }
+              out != \"\" { print > out }
+            " install.sh
+
+            chmod +x /tmp/build/files/etc/init.d/zapret2_exclusions /tmp/build/files/usr/bin/update-zapret2-exclusions.sh
+
+            cat << "POST" > /tmp/build/scripts/post-install
+#!/bin/sh
+CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
+[ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
+mkdir -p "$CUSTOM_DIR"
+uci -q delete firewall.zapret2_exclusions
+uci set firewall.zapret2_exclusions=include
+uci set firewall.zapret2_exclusions.type="script"
+uci set firewall.zapret2_exclusions.path="$CUSTOM_DIR/50-exclusions.sh"
+uci set firewall.zapret2_exclusions.fw4_compatible="1"
+uci commit firewall
+/etc/init.d/zapret2_exclusions enable
+/etc/init.d/zapret2_exclusions start
+rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
+/etc/init.d/rpcd restart 2>/dev/null
+/etc/init.d/uhttpd restart 2>/dev/null
+exit 0
+POST
+            chmod +x /tmp/build/scripts/post-install
+
+            cat << "PRE" > /tmp/build/scripts/pre-deinstall
+#!/bin/sh
+/etc/init.d/zapret2_exclusions stop 2>/dev/null
+/etc/init.d/zapret2_exclusions disable 2>/dev/null
+uci -q delete firewall.zapret2_exclusions
+uci commit firewall
+exit 0
+PRE
+            chmod +x /tmp/build/scripts/pre-deinstall
+
+            apk mkpkg \
+              --info "name:luci-app-zapret2-exclusions" \
+              --info "version:1.0.${{ github.run_number }}-r1" \
+              --info "description:LuCI interface for Zapret 2 device exclusions" \
+              --info "arch:noarch" \
+              --info "license:MIT" \
+              --info "origin:custom" \
+              --info "url:https://github.com{{ github.repository }}" \
+              --files "/tmp/build/files" \
+              --script "post-install:/tmp/build/scripts/post-install" \
+              --script "pre-deinstall:/tmp/build/scripts/pre-deinstall" \
+              --output "/work/luci-app-zapret2-exclusions-1.0.${{ github.run_number }}-r1.apk"
+          '
+
+      - name: Upload APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Release v1.0.${{ github.run_number }}
+          files: luci-app-zapret2-exclusions-*.apk
