@@ -1,0 +1,1 @@
+# luci-app-zapret2-exclusions
