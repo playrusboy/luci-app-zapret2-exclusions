@@ -24,5 +24,5 @@ uclient-fetch -O - "https://raw.githubusercontent.com/playrusboy/luci-app-zapret
 
 ## Удаление
 ```sh
-uclient-fetch -O - "[https://githubusercontent.com](https://raw.githubusercontent.com/playrusboy/luci-app-zapret2-exclusions/refs/heads/main/uninstall.sh)" | sh
+uclient-fetch -O - "https://raw.githubusercontent.com/playrusboy/luci-app-zapret2-exclusions/refs/heads/main/uninstall.sh" | sh
 ```
