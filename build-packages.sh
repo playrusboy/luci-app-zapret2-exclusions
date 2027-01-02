@@ -15,6 +15,7 @@ sed -E "
   s| > /| > $BUILD_DIR/root/|g;
   s|chmod ([0-9]+) /|chmod \1 $BUILD_DIR/root/|g;
   s|^for bin in .*|true|g;
+  s|^nft list tables.*|true|g;
   s|^/etc/init\.d/.*|true|g;
   s|^rm -rf /tmp/.*|true|g;
   s|^if \[ ! -f /etc/config/.*|exit 0|g;
@@ -90,3 +91,4 @@ tar -czf "$OUT_DIR/${PKG_NAME}_${VERSION}_all.ipk" -C "$BUILD_DIR" debian-binary
 
 rm -rf "$BUILD_DIR"
 ls -lh "$OUT_DIR/"
+
