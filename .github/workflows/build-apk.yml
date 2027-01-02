@@ -1,8 +1,9 @@
-name: Build OpenWrt APK
+name: Build OpenWrt Packages
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -11,105 +12,40 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container:
+      image: alpine:edge
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Prepare package files
+      - name: Install build tools
+        run: apk add --no-cache openssl tar gzip git
+
+      - name: Determine version
+        id: ver
         run: |
-          mkdir -p pkg/files/etc/config \
-                   pkg/files/etc/hotplug.d/iface \
-                   pkg/files/etc/init.d \
-                   pkg/files/usr/bin \
-                   pkg/files/usr/share/ucitrack \
-                   pkg/files/usr/share/luci/menu.d \
-                   pkg/files/usr/share/rpcd/acl.d \
-                   pkg/files/www/luci-static/resources/view/zapret2_exclusions \
-                   pkg/files/www/luci-static/resources/view/warp_relay \
-                   pkg/scripts
-
-          python3 -c '
-          import re, os
-          with open("install.sh", "r", encoding="utf-8") as f:
-              text = f.read()
-          blocks = re.findall(r"cat << \x27EOF\x27 > (/[^\s]+)\n(.*?)\nEOF", text, re.DOTALL)
-          for path, content in blocks:
-              target = "pkg/files" + path
-              os.makedirs(os.path.dirname(target), exist_ok=True)
-              with open(target, "w", encoding="utf-8") as out:
-                  out.write(content + "\n")
-          '
-
-          find pkg/files/etc/init.d pkg/files/etc/hotplug.d pkg/files/usr/bin -type f -exec chmod +x {} + 2>/dev/null || true
-
-          PKG_NAME="${{ github.event.repository.name }}"
-          echo "PKG_NAME=$PKG_NAME" >> $GITHUB_ENV
-
-          cat << 'EOF' > pkg/scripts/post-install
-          #!/bin/sh
-          if [ -x /etc/init.d/zapret2_exclusions ]; then
-              CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
-              [ -z "$CUSTOM_DIR" ] && CUSTOM_DIR="/opt/zapret2/init.d/openwrt/custom.d"
-              mkdir -p "$CUSTOM_DIR"
-              uci -q delete firewall.zapret2_exclusions
-              uci set firewall.zapret2_exclusions=include
-              uci set firewall.zapret2_exclusions.type='script'
-              uci set firewall.zapret2_exclusions.path="$CUSTOM_DIR/50-exclusions.sh"
-              uci set firewall.zapret2_exclusions.fw4_compatible='1'
-              uci commit firewall
-              /etc/init.d/zapret2_exclusions enable
-              /etc/init.d/zapret2_exclusions start
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            echo "VERSION=${GITHUB_REF#refs/tags/v}-r1" >> $GITHUB_OUTPUT
+          else
+            echo "VERSION=2.5.0-r$(git rev-list --count HEAD)" >> $GITHUB_OUTPUT
           fi
-          rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
-          /etc/init.d/rpcd restart 2>/dev/null
-          /etc/init.d/uhttpd restart 2>/dev/null
-          exit 0
-          EOF
-          sed -i 's/^          //' pkg/scripts/post-install
-          chmod +x pkg/scripts/post-install
 
-          cat << 'EOF' > pkg/scripts/pre-deinstall
-          #!/bin/sh
-          if [ -x /etc/init.d/zapret2_exclusions ]; then
-              /etc/init.d/zapret2_exclusions stop 2>/dev/null
-              /etc/init.d/zapret2_exclusions disable 2>/dev/null
-              uci -q delete firewall.zapret2_exclusions
-              uci commit firewall
-              CUSTOM_DIR=$(find /opt /etc /usr -type d -name "custom.d" 2>/dev/null | grep -i "zapret" | head -n 1)
-              [ -n "$CUSTOM_DIR" ] && rm -f "$CUSTOM_DIR/50-exclusions.sh"
-              /etc/init.d/zapret2 restart 2>/dev/null || /etc/init.d/zapret restart 2>/dev/null
-          fi
-          rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
-          /etc/init.d/rpcd restart 2>/dev/null
-          /etc/init.d/uhttpd restart 2>/dev/null
-          exit 0
-          EOF
-          sed -i 's/^          //' pkg/scripts/pre-deinstall
-          chmod +x pkg/scripts/pre-deinstall
-
-          find pkg/files -type d -empty -delete
-
-      - name: Build APK via Alpine container
+      - name: Build .apk and .ipk
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work alpine:edge sh -c "
-            apk add --no-cache apk-tools &&
-            apk mkpkg \
-              --info 'name:${{ env.PKG_NAME }}' \
-              --info 'version:1.0.${{ github.run_number }}-r1' \
-              --info 'description:LuCI application package' \
-              --info 'arch:noarch' \
-              --info 'license:MIT' \
-              --info 'origin:custom' \
-              --info 'url:https://github.com{{ github.repository }}' \
-              --files '/work/pkg/files' \
-              --script 'post-install:/work/pkg/scripts/post-install' \
-              --script 'pre-deinstall:/work/pkg/scripts/pre-deinstall' \
-              --output '/work/${{ env.PKG_NAME }}-1.0.${{ github.run_number }}-r1.apk'
-          "
+          chmod +x build-packages.sh
+          ./build-packages.sh "${{ steps.ver.outputs.VERSION }}"
 
-      - name: Upload APK to Release
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-packages
+          path: dist/*
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Release v1.0.${{ github.run_number }}
-          files: "*.apk"
+          files: dist/*
