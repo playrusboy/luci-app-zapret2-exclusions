@@ -7,23 +7,50 @@ OUT_DIR="dist"
 BUILD_DIR="/tmp/pkg_build"
 
 rm -rf "$OUT_DIR" "$BUILD_DIR"
-mkdir -p "$OUT_DIR" "$BUILD_DIR/root" "$BUILD_DIR/control"
+mkdir -p "$OUT_DIR" "$BUILD_DIR/root" "$BUILD_DIR/control" "$BUILD_DIR/bin"
 
-# 1. Извлекаем файлы из install.sh во временную корневую папку пакета
+# 1. Заранее создаем все директории пакета и заглушки для утилит роутера
+mkdir -p "$BUILD_DIR/root/etc/config" \
+         "$BUILD_DIR/root/etc/hotplug.d/dhcp" \
+         "$BUILD_DIR/root/etc/init.d" \
+         "$BUILD_DIR/root/usr/bin" \
+         "$BUILD_DIR/root/usr/share/ucitrack" \
+         "$BUILD_DIR/root/usr/share/luci/menu.d" \
+         "$BUILD_DIR/root/usr/share/rpcd/acl.d" \
+         "$BUILD_DIR/root/www/luci-static/resources/view/zapret2_exclusions"
+
+touch "$BUILD_DIR/root/etc/sysupgrade.conf"
+
+# Заглушки для uci, nft, logger, rpcd, чтобы install.sh отработал в контейнере без ошибок
+printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/uci"
+printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/nft"
+printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/logger"
+chmod +x "$BUILD_DIR/bin/"*
+
+# 2. Извлекаем файлы из install.sh во временную корневую папку пакета
 sed -E "
+  s| /etc/| $BUILD_DIR/root/etc/|g;
+  s| /usr/| $BUILD_DIR/root/usr/|g;
+  s| /www/| $BUILD_DIR/root/www/|g;
+  s|>/etc/|>$BUILD_DIR/root/etc/|g;
+  s|>/usr/|>$BUILD_DIR/root/usr/|g;
+  s|>/www/|>$BUILD_DIR/root/www/|g;
   s|mkdir -p /|mkdir -p $BUILD_DIR/root/|g;
-  s| > /| > $BUILD_DIR/root/|g;
-  s|chmod ([0-9]+) /|chmod \1 $BUILD_DIR/root/|g;
-  s|^for bin in .*|true|g;
-  s|^nft list tables.*|true|g;
-  s|^/etc/init\.d/.*|true|g;
-  s|^rm -rf /tmp/.*|true|g;
-  s|^if \[ ! -f /etc/config/.*|exit 0|g;
+  s|\"/etc/|\"$BUILD_DIR/root/etc/|g;
+  s|\"/usr/|\"$BUILD_DIR/root/usr/|g;
+  s|\"/www/|\"$BUILD_DIR/root/www/|g;
+  s|^$BUILD_DIR/root/etc/init\.d/.*|true|g;
+  s|^rm -rf /tmp/luci-.*|true|g;
 " install.sh > "$BUILD_DIR/extract.sh"
 
-sh "$BUILD_DIR/extract.sh"
+PATH="$BUILD_DIR/bin:$PATH" sh "$BUILD_DIR/extract.sh"
 
-# 2. Скрипт настройки после установки (postinst)
+# Удаляем временные файлы из образа пакета (конфиг создается в postinst, чтобы не затирать настройки пользователя)
+rm -f "$BUILD_DIR/root/etc/config/zapret_exclusions" \
+      "$BUILD_DIR/root/etc/sysupgrade.conf"
+rmdir "$BUILD_DIR/root/etc/config" 2>/dev/null || true
+
+# 3. Скрипт настройки после установки (postinst)
 cat << 'EOF' > "$BUILD_DIR/control/postinst"
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
@@ -41,7 +68,7 @@ exit 0
 EOF
 chmod 755 "$BUILD_DIR/control/postinst"
 
-# 3. Скрипт очистки при удалении (prerm)
+# 4. Скрипт очистки при удалении (prerm)
 cat << 'EOF' > "$BUILD_DIR/control/prerm"
 #!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
@@ -57,7 +84,7 @@ exit 0
 EOF
 chmod 755 "$BUILD_DIR/control/prerm"
 
-# 4. Генерируем ключ и собираем подписанный .APK (для OpenWrt 25+)
+# 5. Генерируем ключ и собираем подписанный .APK (для OpenWrt 25+)
 openssl ecparam -name prime256v1 -genkey -noout -out "$BUILD_DIR/private.pem"
 
 apk mkpkg \
@@ -73,7 +100,7 @@ apk mkpkg \
   --sign "$BUILD_DIR/private.pem" \
   --output "$OUT_DIR/${PKG_NAME}-${VERSION}.apk"
 
-# 5. Собираем .IPK (для OpenWrt 22.03 / 23.05 / 24.10)
+# 6. Собираем .IPK (для OpenWrt 22.03 / 23.05 / 24.10)
 cat << EOF > "$BUILD_DIR/control/control"
 Package: $PKG_NAME
 Version: $VERSION
@@ -91,4 +118,3 @@ tar -czf "$OUT_DIR/${PKG_NAME}_${VERSION}_all.ipk" -C "$BUILD_DIR" debian-binary
 
 rm -rf "$BUILD_DIR"
 ls -lh "$OUT_DIR/"
-
