@@ -1,4 +1,5 @@
 #!/bin/sh
+# Version: 2.5
 set -e
 for bin in nft uci awk logger grep sed; do command -v "$bin" >/dev/null 2>&1 || { echo "Нет: $bin"; exit 1; }; done
 nft list tables >/dev/null 2>&1 || { echo "nftables не запущен"; exit 1; }
@@ -18,6 +19,7 @@ uci -q get zapret_exclusions.config.auto_iot >/dev/null 2>&1 || { uci set zapret
 
 cat << 'EOF' > /usr/bin/update-zapret2-exclusions.sh
 #!/bin/sh
+# Version: 2.5
 TAG="zapret2-exclusions"
 
 detect_zapret2_base() {
@@ -131,7 +133,7 @@ done
 ALL_MACS=$(printf "%s %s %s" "$(uci -q get zapret_exclusions.config.mac)" "$(uci -q get zapret_exclusions.config.device_mac)" "$FILTERED_IOT" | tr 'A-F' 'a-f' | tr ' ' '\n' | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | grep -v '^00:00:00:00:00:00$' | sort -u)
 RAW_IPS=$(printf "%s %s" "$(uci -q get zapret_exclusions.config.ip)" "$(uci -q get zapret_exclusions.config.device_ip)")
 ALL_IPV4=$(echo "$RAW_IPS" | tr ' ' '\n' | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$' | sort -u)
-ALL_IPV6=$(echo "$RAW_IPS" | tr 'A-F' 'a-f' | tr ' ' '\n' | grep -E '^[0-9a-f:]+:[0-9a-f:]+(/[0-9]{1,3})?$' | sort -u)
+ALL_IPV6=$(echo "$RAW_IPS" | tr 'A-F' 'a-f' | awk '{for(i=1;i<=NF;i++) if($i~/^[0-9a-f:]+:[0-9a-f:]+(\/[0-9]{1,3})?$/ && $i!~/:::/ && split($i,z,"::")<=2){n=split($i,m,"/");if(n==1||(n==2&&m[2]<=128))print $i}}' | sort -u)
 
 if [ -n "$ALL_MACS" ] || [ -n "$ALL_IPV4" ] || [ -n "$ALL_IPV6" ]; then
     F_MACS=$(echo "$ALL_MACS" | awk 'NF{printf "%s%s",(c++>0?", ":""),$0}')
@@ -169,6 +171,7 @@ else
     nft list table inet zapret2_exclusions >/dev/null 2>&1 && nft delete table inet zapret2_exclusions 2>/dev/null || true
     logger -t "$TAG" "OK: exclusions list is empty"
 fi
+
 
 EOF
 chmod +x /usr/bin/update-zapret2-exclusions.sh
@@ -348,6 +351,7 @@ return mapEl;
 });
 }
 });
+
 
 EOF
 printf '#!/bin/sh\n[ "$ACTION" = "add" ] || [ "$ACTION" = "update" ] || exit 0\n[ "$(uci -q get zapret_exclusions.config.auto_iot)" = "1" ] && /usr/bin/update-zapret2-exclusions.sh >/dev/null 2>&1 &\n' > /etc/hotplug.d/dhcp/99-zapret2-iot
