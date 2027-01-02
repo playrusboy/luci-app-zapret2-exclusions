@@ -1,4 +1,4 @@
-# LuCI Zapret 2 Exclusions (v2.5.1)
+# LuCI Zapret 2 Exclusions (v2.5.2)
 
 Веб-интерфейс на JavaScript для OpenWrt (22.03 / 23.05 / 24.10 / 25+ и RouteRich), позволяющий исключать устройства из обработки **Zapret 2** (`nfqws2`) через отдельную таблицу `nftables` с поддержкой **автоматического определения IoT-устройств**.
 
