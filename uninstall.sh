@@ -1,68 +1,41 @@
 #!/bin/sh
+set -e
 
-echo "1. Остановка и отключение службы..."
-/etc/init.d/zapret2_exclusions stop 2>/dev/null || true
-/etc/init.d/zapret2_exclusions disable 2>/dev/null || true
-
-echo "2. Удаление собственной таблицы nftables..."
-if nft list table inet zapret2_exclusions >/dev/null 2>&1; then
-    nft delete table inet zapret2_exclusions 2>/dev/null || true
+echo "1. Остановка службы и удаление правил nftables..."
+if [ -f /etc/init.d/zapret2_exclusions ]; then
+    /etc/init.d/zapret2_exclusions stop 2>/dev/null || true
+    /etc/init.d/zapret2_exclusions disable 2>/dev/null || true
 fi
 
-echo "3. Очистка возможного хука fw4..."
-if uci -q get firewall.zapret2_exclusions >/dev/null 2>&1; then
-    uci delete firewall.zapret2_exclusions
-    uci commit firewall
+if command -v nft >/dev/null 2>&1; then
+    nft list table inet zapret2_exclusions >/dev/null 2>&1 && nft delete table inet zapret2_exclusions 2>/dev/null || true
 fi
 
-echo "4. Динамический поиск и безопасное удаление хука из Zapret..."
-ZAPRET_BASE=""
-for init_f in /etc/init.d/zapret2 /etc/init.d/zapret; do
-    if [ -f "$init_f" ]; then
-        ZAPRET_BASE=$(grep -E '^[[:space:]]*ZAPRET_BASE=' "$init_f" | head -n 1 | cut -d'=' -f2 | tr -d '"'\'' ')
-        [ -n "$ZAPRET_BASE" ] && break
-    fi
-done
-
-NFQ_BIN=$(find /opt /etc /usr /root -maxdepth 4 -type f \( -name "nfqws2" -o -name "nfqws" \) 2>/dev/null | head -n 1)
-DETECTED_DIR=""
-[ -n "$NFQ_BIN" ] && DETECTED_DIR=$(dirname "$(dirname "$NFQ_BIN")")
-
-for base in "$ZAPRET_BASE" "$DETECTED_DIR" /opt/zapret2 /opt/zapret; do
-    [ -z "$base" ] && continue
-    for sub in init.d/openwrt/custom.d custom.d; do
-        HOOK="$base/$sub/50-exclusions.sh"
-        if [ -f "$HOOK" ] && grep -q "zapret2_exclusions" "$HOOK" 2>/dev/null; then
-            rm -f "$HOOK"
-            echo "   Удалён хук: $HOOK"
-        fi
-    done
-done
-
-if [ -f /etc/config/zapret_exclusions ]; then
-    cp -f /etc/config/zapret_exclusions /tmp/zapret_exclusions.backup
-    echo "   Резервная копия настроек сохранена в /tmp/zapret_exclusions.backup"
-fi
-
-rm -f /etc/init.d/zapret2_exclusions \
-      /usr/bin/update-zapret2-exclusions.sh \
-      /usr/share/ucitrack/luci-app-zapret2-exclusions.json \
-      /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json \
-      /usr/share/rpcd/acl.d/luci-app-zapret2-exclusions.json \
-      /etc/config/zapret_exclusions
+echo "2. Удаление скриптов, хуков и файлов LuCI..."
+rm -f /etc/init.d/zapret2_exclusions
+rm -f /etc/hotplug.d/dhcp/99-zapret2-iot
+rm -f /usr/bin/update-zapret2-exclusions.sh
+rm -f /usr/share/ucitrack/luci-app-zapret2-exclusions.json
+rm -f /usr/share/luci/menu.d/luci-app-zapret2-exclusions.json
+rm -f /usr/share/rpcd/acl.d/luci-app-zapret2-exclusions.json
 rm -rf /www/luci-static/resources/view/zapret2_exclusions
+rm -f /tmp/zapret2_iot_detected.list /tmp/zapret2_exclusions.nft /tmp/zapret_exclusions.bak
 
-echo "5. Очистка записей из /etc/sysupgrade.conf..."
+for base in /opt/zapret2 /opt/zapret; do
+    rm -f "$base/init.d/openwrt/custom.d/50-exclusions.sh"
+    rm -f "$base/custom.d/50-exclusions.sh"
+done
+
+echo "3. Очистка /etc/sysupgrade.conf и кэша LuCI..."
 if [ -f /etc/sysupgrade.conf ]; then
-    sed -i '/zapret_exclusions/d' /etc/sysupgrade.conf
-    sed -i '/zapret2_exclusions/d' /etc/sysupgrade.conf
-    sed -i '/update-zapret2-exclusions\.sh/d' /etc/sysupgrade.conf
-    sed -i '/50-exclusions\.sh/d' /etc/sysupgrade.conf
+    grep -Ev 'zapret_exclusions|zapret2_exclusions|update-zapret2-exclusions|50-exclusions\.sh|99-zapret2-iot' /etc/sysupgrade.conf > /tmp/sysupgrade.conf.new || true
+    mv /tmp/sysupgrade.conf.new /etc/sysupgrade.conf
 fi
 
-echo "6. Обновление кэша LuCI..."
+# Раскомментируйте строку ниже, если хотите также удалять настройки (списки MAC/IP)
+# rm -f /etc/config/zapret_exclusions
+
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*
-/etc/init.d/rpcd reload 2>/dev/null || /etc/init.d/rpcd restart
+/etc/init.d/rpcd reload 2>/dev/null || /etc/init.d/rpcd restart 2>/dev/null || true
 
-echo "Готово! Модуль исключений полностью удалён."
-
+echo "Удаление завершено! Обновите страницу LuCI (Ctrl+F5)."
