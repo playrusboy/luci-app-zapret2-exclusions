@@ -41,7 +41,7 @@ uclient-fetch -O - "https://raw.githubusercontent.com/playrusboy/luci-app-zapret
 ### 2. Облегчённая версия (Lite, без авто-IoT)
 Классическая версия без фонового анализа DHCP и базы OUI — только ручной выбор устройств переключателями и ввод MAC/IP списком:
 ```sh
-uclient-fetch -O - "https://githubusercontent.com" | sh
+uclient-fetch -O - "https://raw.githubusercontent.com/playrusboy/luci-app-zapret2-exclusions/refs/heads/main/install-lite.sh" | sh
 ```
 
 После установки обновите страницу веб-интерфейса роутера (`Ctrl + F5`). Настройки появятся в разделе **Службы → Исключения Zapret 2**.
