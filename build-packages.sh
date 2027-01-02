@@ -21,7 +21,6 @@ mkdir -p "$BUILD_DIR/root/etc/config" \
 
 touch "$BUILD_DIR/root/etc/sysupgrade.conf"
 
-# Заглушки для uci, nft, logger, rpcd, чтобы install.sh отработал в контейнере без ошибок
 printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/uci"
 printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/nft"
 printf '#!/bin/sh\nexit 0\n' > "$BUILD_DIR/bin/logger"
@@ -39,13 +38,13 @@ sed -E "
   s|\"/etc/|\"$BUILD_DIR/root/etc/|g;
   s|\"/usr/|\"$BUILD_DIR/root/usr/|g;
   s|\"/www/|\"$BUILD_DIR/root/www/|g;
-  s|^$BUILD_DIR/root/etc/init\.d/.*|true|g;
+  s|^(/tmp/pkg_build/root)?/etc/init\.d/.*|true|g;
   s|^rm -rf /tmp/luci-.*|true|g;
 " install.sh > "$BUILD_DIR/extract.sh"
 
 PATH="$BUILD_DIR/bin:$PATH" sh "$BUILD_DIR/extract.sh"
 
-# Удаляем временные файлы из образа пакета (конфиг создается в postinst, чтобы не затирать настройки пользователя)
+# Удаляем временные файлы из образа пакета
 rm -f "$BUILD_DIR/root/etc/config/zapret_exclusions" \
       "$BUILD_DIR/root/etc/sysupgrade.conf"
 rmdir "$BUILD_DIR/root/etc/config" 2>/dev/null || true
